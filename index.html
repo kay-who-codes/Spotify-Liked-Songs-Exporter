@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Liked Songs Exporter</title>
+<style>
+  :root{
+    --bg:#0d1210;
+    --panel:#141b18;
+    --line:#25302b;
+    --green:#1ed760;
+    --green-dim:#14833f;
+    --text:#eef2ef;
+    --text-dim:#8a9791;
+    --mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    min-height:100vh;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    padding:24px;
+  }
+  .card{
+    width:100%;
+    max-width:560px;
+    background:var(--panel);
+    border:1px solid var(--line);
+    border-radius:14px;
+    padding:36px;
+  }
+  .eyebrow{
+    font-family:var(--mono);
+    font-size:12px;
+    letter-spacing:0.14em;
+    text-transform:uppercase;
+    color:var(--green);
+    margin:0 0 8px;
+  }
+  h1{
+    font-size:26px;
+    margin:0 0 28px;
+    line-height:1.25;
+    font-weight:650;
+    letter-spacing:-0.01em;
+  }
+  label{
+    display:block;
+    font-size:13px;
+    color:var(--text-dim);
+    margin-bottom:6px;
+  }
+  input[type=text]{
+    width:100%;
+    background:#0a0f0d;
+    border:1px solid var(--line);
+    border-radius:8px;
+    color:var(--text);
+    padding:11px 12px;
+    font-family:var(--mono);
+    font-size:13px;
+    margin-bottom:18px;
+  }
+  input[type=text]:focus{outline:none;border-color:var(--green-dim);}
+  button{
+    width:100%;
+    background:var(--green);
+    color:#062b12;
+    border:none;
+    border-radius:999px;
+    padding:13px 20px;
+    font-size:15px;
+    font-weight:700;
+    cursor:pointer;
+    transition:transform .08s ease, background .15s ease;
+  }
+  button:hover{background:#22e065;}
+  button:active{transform:scale(0.98);}
+  button:disabled{background:#2a352f;color:#647069;cursor:not-allowed;}
+  button.secondary{
+    background:transparent;
+    border:1px solid var(--line);
+    color:var(--text);
+    margin-top:10px;
+  }
+  button.secondary:hover{border-color:var(--green-dim);background:transparent;}
+  .hint{
+    font-size:12.5px;
+    color:var(--text-dim);
+    line-height:1.55;
+    margin-top:16px;
+  }
+  .hint code{
+    background:#0a0f0d;
+    border:1px solid var(--line);
+    border-radius:4px;
+    padding:1px 5px;
+    font-family:var(--mono);
+    font-size:12px;
+  }
+  .status{
+    font-family:var(--mono);
+    font-size:12.5px;
+    color:var(--text-dim);
+    margin-top:16px;
+    min-height:18px;
+  }
+  .status.err{color:#ff6b6b;}
+  .status.ok{color:var(--green);}
+  .progress{
+    height:4px;
+    background:var(--line);
+    border-radius:2px;
+    overflow:hidden;
+    margin-top:14px;
+    display:none;
+  }
+  .progress.show{display:block;}
+  .progress-bar{
+    height:100%;
+    background:var(--green);
+    width:0%;
+    transition:width .2s ease;
+  }
+  .results{display:none;}
+  .results.show{display:block;}
+  .count{
+    font-family:var(--mono);
+    font-size:13px;
+    color:var(--text-dim);
+    margin:20px 0 12px;
+  }
+  .count b{color:var(--text);}
+  #hidden-step{display:none;}
+  .step{display:none;}
+  .step.active{display:block;}
+</style>
+</head>
+<body>
+
+<div class="card">
+  <p class="eyebrow">Liked Songs Exporter</p>
+
+  <div id="step-setup" class="step active">
+    <h1>Export every track from your Liked Songs, straight from Spotify's API.</h1>
+    <label for="clientId">Spotify Client ID</label>
+    <input type="text" id="clientId" placeholder="paste your app's Client ID" autocomplete="off">
+    <button id="connectBtn">Connect to Spotify</button>
+    <div class="hint">
+      Needs a free Spotify app so this page can talk to your account.
+      Create one at <code>developer.spotify.com/dashboard</code>, then add
+      <code id="redirectHint"></code> as a Redirect URI in its settings.
+      No client secret needed &mdash; just the Client ID.
+    </div>
+    <div class="status" id="setupStatus"></div>
+  </div>
+
+  <div id="step-loading" class="step">
+    <h1>Pulling your library.</h1>
+    <div class="status" id="loadStatus">Connecting&hellip;</div>
+    <div class="progress" id="progressWrap"><div class="progress-bar" id="progressBar"></div></div>
+  </div>
+
+  <div id="step-done" class="step">
+    <h1>Done.</h1>
+    <div class="count" id="resultCount"></div>
+    <button id="downloadCsvBtn">Download CSV</button>
+    <button id="downloadTxtBtn" class="secondary">Download plain text list</button>
+    <button id="copyBtn" class="secondary">Copy titles to clipboard</button>
+    <button id="restartBtn" class="secondary">Start over</button>
+  </div>
+</div>
+
+<script>
+(function(){
+  const REDIRECT_URI = window.location.origin + window.location.pathname;
+  document.getElementById('redirectHint').textContent = REDIRECT_URI;
+
+  const LS_VERIFIER = 'sp_pkce_verifier';
+  const LS_CLIENT = 'sp_client_id';
+  const LS_TOKEN = 'sp_access_token';
+  const LS_TOKEN_EXP = 'sp_token_exp';
+
+  function showStep(id){
+    document.querySelectorAll('.step').forEach(s=>s.classList.remove('active'));
+    document.getElementById(id).classList.add('active');
+  }
+  function setStatus(el, msg, cls){
+    el.textContent = msg;
+    el.className = 'status' + (cls ? ' ' + cls : '');
+  }
+
+  // ---- PKCE helpers ----
+  function randomString(len){
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    let out = '';
+    const arr = new Uint8Array(len);
+    crypto.getRandomValues(arr);
+    for(let i=0;i<len;i++) out += chars[arr[i] % chars.length];
+    return out;
+  }
+  async function sha256(plain){
+    const data = new TextEncoder().encode(plain);
+    return await crypto.subtle.digest('SHA-256', data);
+  }
+  function base64UrlEncode(buffer){
+    let str = '';
+    const bytes = new Uint8Array(buffer);
+    for(let i=0;i<bytes.byteLength;i++) str += String.fromCharCode(bytes[i]);
+    return btoa(str).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  }
+
+  async function beginAuth(){
+    const clientId = document.getElementById('clientId').value.trim();
+    const statusEl = document.getElementById('setupStatus');
+    if(!clientId){
+      setStatus(statusEl, 'Enter your Client ID first.', 'err');
+      return;
+    }
+    localStorage.setItem(LS_CLIENT, clientId);
+
+    const verifier = randomString(64);
+    localStorage.setItem(LS_VERIFIER, verifier);
+    const challenge = base64UrlEncode(await sha256(verifier));
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      response_type: 'code',
+      redirect_uri: REDIRECT_URI,
+      scope: 'user-library-read',
+      code_challenge_method: 'S256',
+      code_challenge: challenge
+    });
+    window.location.href = 'https://accounts.spotify.com/authorize?' + params.toString();
+  }
+
+  async function exchangeCodeForToken(code){
+    const clientId = localStorage.getItem(LS_CLIENT);
+    const verifier = localStorage.getItem(LS_VERIFIER);
+    const body = new URLSearchParams({
+      client_id: clientId,
+      grant_type: 'authorization_code',
+      code: code,
+      redirect_uri: REDIRECT_URI,
+      code_verifier: verifier
+    });
+    const res = await fetch('https://accounts.spotify.com/api/token', {
+      method: 'POST',
+      headers: {'Content-Type':'application/x-www-form-urlencoded'},
+      body: body.toString()
+    });
+    if(!res.ok){
+      const t = await res.text();
+      throw new Error('Token exchange failed: ' + t);
+    }
+    const data = await res.json();
+    localStorage.setItem(LS_TOKEN, data.access_token);
+    localStorage.setItem(LS_TOKEN_EXP, Date.now() + (data.expires_in*1000));
+    return data.access_token;
+  }
+
+  async function fetchAllLikedSongs(token, onProgress){
+    let url = 'https://api.spotify.com/v1/me/tracks?limit=50';
+    const items = [];
+    let total = null;
+    while(url){
+      const res = await fetch(url, { headers: { Authorization: 'Bearer ' + token }});
+      if(res.status === 401){
+        throw new Error('Session expired. Please reconnect.');
+      }
+      if(res.status === 429){
+        const retryAfter = parseInt(res.headers.get('Retry-After') || '2', 10);
+        await new Promise(r=>setTimeout(r, (retryAfter+1)*1000));
+        continue;
+      }
+      if(!res.ok){
+        throw new Error('Spotify API error: ' + res.status);
+      }
+      const data = await res.json();
+      if(total === null) total = data.total;
+      for(const it of data.items){
+        const t = it.track;
+        if(!t) continue;
+        items.push({
+          title: t.name,
+          artists: t.artists.map(a=>a.name).join(', '),
+          album: t.album ? t.album.name : '',
+          added_at: it.added_at,
+          url: t.external_urls ? t.external_urls.spotify : ''
+        });
+      }
+      onProgress(items.length, total);
+      url = data.next;
+    }
+    return items;
+  }
+
+  function toCsv(rows){
+    const esc = s => '"' + String(s).replace(/"/g,'""') + '"';
+    const header = ['Title','Artist','Album','Added At','Spotify URL'].map(esc).join(',');
+    const lines = rows.map(r => [r.title, r.artists, r.album, r.added_at, r.url].map(esc).join(','));
+    return [header, ...lines].join('\r\n');
+  }
+  function toTxt(rows){
+    return rows.map(r => `${r.title} — ${r.artists}`).join('\n');
+  }
+  function downloadFile(filename, content, mime){
+    const blob = new Blob([content], {type: mime});
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  let collected = [];
+
+  async function run(token){
+    showStep('step-loading');
+    const statusEl = document.getElementById('loadStatus');
+    const progressWrap = document.getElementById('progressWrap');
+    const progressBar = document.getElementById('progressBar');
+    progressWrap.classList.add('show');
+    try{
+      collected = await fetchAllLikedSongs(token, (count, total) => {
+        setStatus(statusEl, `Fetched ${count}${total ? ' of ' + total : ''} songs…`);
+        if(total) progressBar.style.width = Math.min(100, (count/total)*100) + '%';
+      });
+      document.getElementById('resultCount').innerHTML =
+        `Collected <b>${collected.length}</b> liked song${collected.length===1?'':'s'}.`;
+      showStep('step-done');
+    }catch(err){
+      setStatus(statusEl, err.message, 'err');
+    }
+  }
+
+  document.getElementById('connectBtn').addEventListener('click', beginAuth);
+
+  document.getElementById('downloadCsvBtn').addEventListener('click', () => {
+    downloadFile('liked-songs.csv', toCsv(collected), 'text/csv');
+  });
+  document.getElementById('downloadTxtBtn').addEventListener('click', () => {
+    downloadFile('liked-songs.txt', toTxt(collected), 'text/plain');
+  });
+  document.getElementById('copyBtn').addEventListener('click', async () => {
+    await navigator.clipboard.writeText(toTxt(collected));
+    const btn = document.getElementById('copyBtn');
+    const orig = btn.textContent;
+    btn.textContent = 'Copied!';
+    setTimeout(()=>btn.textContent = orig, 1500);
+  });
+  document.getElementById('restartBtn').addEventListener('click', () => {
+    localStorage.removeItem(LS_TOKEN);
+    localStorage.removeItem(LS_TOKEN_EXP);
+    window.history.replaceState({}, '', REDIRECT_URI);
+    showStep('step-setup');
+  });
+
+  // ---- on load: check for auth code in URL, or existing token ----
+  (async function init(){
+    const clientId = localStorage.getItem(LS_CLIENT);
+    if(clientId) document.getElementById('clientId').value = clientId;
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const code = urlParams.get('code');
+    const errorParam = urlParams.get('error');
+
+    if(errorParam){
+      setStatus(document.getElementById('setupStatus'), 'Spotify authorization was denied or failed.', 'err');
+      window.history.replaceState({}, '', REDIRECT_URI);
+      return;
+    }
+
+    if(code){
+      showStep('step-loading');
+      setStatus(document.getElementById('loadStatus'), 'Exchanging authorization code…');
+      window.history.replaceState({}, '', REDIRECT_URI);
+      try{
+        const token = await exchangeCodeForToken(code);
+        await run(token);
+      }catch(err){
+        showStep('step-setup');
+        setStatus(document.getElementById('setupStatus'), err.message, 'err');
+      }
+      return;
+    }
+
+    const existingToken = localStorage.getItem(LS_TOKEN);
+    const exp = parseInt(localStorage.getItem(LS_TOKEN_EXP) || '0', 10);
+    if(existingToken && Date.now() < exp){
+      await run(existingToken);
+    }
+  })();
+})();
+</script>
+
+</body>
+</html>
